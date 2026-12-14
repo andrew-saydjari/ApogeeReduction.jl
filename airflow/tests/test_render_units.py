@@ -142,6 +142,29 @@ class RenderUnits(unittest.TestCase):
                          ["/usr/bin/python3 /srv/arj/airflow/scripts/"
                           "db_tunnel_watchdog.py"])
 
+    def test_condition_host(self):
+        # ~/.config/systemd/user is on the shared home: every unit must be
+        # pinned to one node by exactly one ConditionHost= in [Unit]
+        for args, want in (
+                (["--host", "ccalin051*"], "ccalin051*"),
+                (["--host", "worker?.example.org"], "worker?.example.org"),
+                ([], subprocess.run(["hostname", "-s"], capture_output=True,
+                                    text=True).stdout.strip() + "*")):
+            with self.subTest(args=args):
+                r = render(self.d, *REQ, *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for u in UNITS:
+                    path = os.path.join(self.d, u)
+                    lines = [ln.strip() for ln in open(path)
+                             if ln.strip().startswith("ConditionHost")]
+                    self.assertEqual(lines, ["ConditionHost=" + want], u)
+                    sec = sections(path)
+                    self.assertEqual(sec["Unit"].get("ConditionHost"),
+                                     [want], u)
+                    for name, keys in sec.items():
+                        if name != "Unit":
+                            self.assertNotIn("ConditionHost", keys, u)
+
     def test_refusals(self):
         cases = [
             [],                                        # no --sshpass etc.
@@ -152,6 +175,12 @@ class RenderUnits(unittest.TestCase):
             REQ + ["--bogus", "x"],
             REQ + ["--repo", "rel/repo"],              # not absolute
             REQ + ["--python", "/a b/python"],         # whitespace
+            REQ + ["--host", ""],                      # empty
+            REQ + ["--host", "*"],                     # matches every node
+            REQ + ["--host", "!ccalin051*"],           # negation
+            REQ + ["--host", "|ccalin051*"],           # trigger condition
+            REQ + ["--host", "cca lin051"],            # whitespace
+            REQ + ["--host", "ccalin051/x"],           # not a host glob
         ]
         for args in cases:
             with self.subTest(args=args):
