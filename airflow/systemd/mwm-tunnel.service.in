@@ -37,6 +37,11 @@
 
 [Unit]
 Description=DB port-forward localhost:@DB_PORT@ via @TUNNEL_HOST@, no shared ssh socket (APOGEE daily reduction)
+# One node only (2026-12-14): ~/.config/systemd/user is on the home
+# filesystem shared by every node, so without this any node where the
+# account gets a systemd user session (e.g. the ssh gateway) starts its own
+# copy of every enabled unit. Rendered from --host; airflow/INSTALL.md step 4.
+ConditionHost=@CONDITION_HOST@
 After=network-online.target
 # At most 3 start attempts per hour, so a changed password cannot lock the
 # Utah account. (Start limits belong in [Unit].)

@@ -10,6 +10,11 @@
 
 [Unit]
 Description=Airflow standalone (APOGEE daily reduction orchestrator)
+# One node only (2026-12-14): ~/.config/systemd/user is on the home
+# filesystem shared by every node, so without this any node where the
+# account gets a systemd user session (e.g. the ssh gateway) starts its own
+# copy of every enabled unit. Rendered from --host; airflow/INSTALL.md step 4.
+ConditionHost=@CONDITION_HOST@
 # Fires the Slack alert unit if this service enters a failed state
 # (i.e. Restart= gave up or the service failed permanently).
 OnFailure=airflow-failure-notify.service

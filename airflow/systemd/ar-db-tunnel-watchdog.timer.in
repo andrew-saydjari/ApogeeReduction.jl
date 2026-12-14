@@ -5,6 +5,11 @@
 
 [Unit]
 Description=Every 10 min: APOGEE DB tunnel watchdog
+# One node only (2026-12-14): ~/.config/systemd/user is on the home
+# filesystem shared by every node, so without this any node where the
+# account gets a systemd user session (e.g. the ssh gateway) starts its own
+# copy of every enabled unit. Rendered from --host; airflow/INSTALL.md step 4.
+ConditionHost=@CONDITION_HOST@
 
 [Timer]
 OnBootSec=5min

@@ -26,6 +26,14 @@
 #                         from [/mnt/home/sdssv/gitcode/ApogeeReduction.jl]
 #   --python FILE         python for the watchdog (stdlib only)
 #                         [<dir of --airflow-bin>/python]
+#   --host GLOB           ConditionHost= glob written into every unit's
+#                         [Unit]: the units run ONLY on hosts matching it
+#                         [$(hostname -s)* of the rendering machine]. Needed
+#                         because ~/.config/systemd/user is on the shared
+#                         home: without it every node where the account gets
+#                         a systemd user session (e.g. the ssh gateway) starts
+#                         its own copy of every enabled unit. Must start with
+#                         a letter or digit; letters, digits . - * ? only.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +48,7 @@ tunnel_host=mwm
 db_forward=63333:operations.sdss.org:5432
 repo=/mnt/home/sdssv/gitcode/ApogeeReduction.jl
 python=""
+unset host   # unset = default below; an explicit empty --host is refused
 outdir=""
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' \
@@ -56,6 +65,7 @@ while [ $# -gt 0 ]; do
     --db-forward) db_forward="$2"; shift 2;;
     --repo) repo="$2"; shift 2;;
     --python) python="$2"; shift 2;;
+    --host) host="$2"; shift 2;;
     -h|--help) usage 0;;
     -*) echo "unknown option: $1" >&2; usage;;
     *) [ -z "$outdir" ] || usage; outdir="$1"; shift;;
@@ -67,6 +77,14 @@ done
 [ -n "$pass_file" ] || { echo "--pass-file is required" >&2; usage; }
 env_file="${env_file:-$airflow_home/airflow_env.sh}"
 python="${python:-$(dirname "$airflow_bin")/python}"
+host="${host-$(hostname -s)*}"
+# A plain host glob: no negation (!), no trigger (|), no bare "*" (would
+# match every node, which is the bug this guards against).
+host_re='^[A-Za-z0-9][A-Za-z0-9.*?-]*$'
+[[ "$host" =~ $host_re ]] || {
+  echo "--host must be a host name or glob starting with a letter or digit" \
+       "(letters, digits . - * ? only), got '$host'" >&2
+  exit 2; }
 
 for v in "$airflow_home" "$env_file" "$airflow_bin" "$sshpass" "$pass_file" \
          "$repo" "$python"; do
@@ -102,6 +120,7 @@ for in in "$src"/*.in; do
       -e "s|@DB_PORT@|$db_port|g" \
       -e "s|@REPO@|$repo|g" \
       -e "s|@PYTHON@|$python|g" \
+      -e "s|@CONDITION_HOST@|$host|g" \
       "$in" > "$out"
   if grep -n '@[A-Z_]*@' "$out" >&2; then
     echo "unfilled placeholder in $out" >&2

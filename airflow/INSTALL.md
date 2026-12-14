@@ -143,7 +143,9 @@ if that file changes.
 Five user units, kept in the repo as templates (`airflow/systemd/*.in`)
 whose paths are parameters, not `%h` (the account running the units is not
 the one whose home holds AIRFLOW_HOME — `%h` made the unit loop 7,760 times
-on a missing EnvironmentFile on 2026-11-17):
+on a missing EnvironmentFile on 2026-11-17). Every unit carries
+`ConditionHost=<glob>` in `[Unit]` (render option `--host`), so it runs on
+ccalin051 only; see "Why every unit has ConditionHost" below:
 
 | unit | role |
 |---|---|
@@ -173,6 +175,28 @@ Host mwm
     ControlPath ${XDG_RUNTIME_DIR}/ssh-%C   # host-local tmpfs, not GPFS
 ```
 
+### Why every unit has ConditionHost (2026-12-14)
+
+The units are installed in `~/.config/systemd/user`, which is on the home
+filesystem shared by every node. Any node where the account gets a systemd
+user session (e.g. the ssh gateway, at each login) therefore loaded the same
+enabled units and started its own copy of each: a second
+`airflow standalone`, a second DB tunnel, and a second watchdog timer, which
+posted false "psql not found" Slack alerts from the gateway, repeatedly,
+because its state file is in that node's own `$XDG_RUNTIME_DIR`. The old
+ControlMaster tunnel unit's pre-start step, run on the gateway at each
+login, is also the likely cause of the control-socket deletions that failed
+the daily's tunnel check in November/December.
+
+`render_systemd_units.sh --host GLOB` writes `ConditionHost=GLOB` into the
+`[Unit]` section of all five units (default: `$(hostname -s)*` of the
+machine doing the render; pass it explicitly). On a host that does not
+match, systemd skips the unit ("condition failed": not started, not failed,
+no `OnFailure=`), so the shared install is inert everywhere but ccalin051.
+The trailing `*` also matches a fully qualified host name. The script
+refuses a bare `*`, negations (`!`) and anything but letters, digits and
+`. - * ?`.
+
 ### Install / upgrade (ccalin051)
 
 On ccalin051, as the account chosen in step 7 (today: asaydjari), **after**
@@ -188,13 +212,16 @@ OUT=$(mktemp -d)
 $REPO/airflow/scripts/render_systemd_units.sh \
     --sshpass /mnt/home/asaydjari/local/bin/sshpass \
     --pass-file /mnt/home/asaydjari/pass_file \
+    --host 'ccalin051*' \
     "$OUT"
 # defaults: --airflow-home /mnt/home/sdssv/airflow,
 #   --env-file <airflow-home>/airflow_env.sh,
 #   --airflow-bin /mnt/home/sdssv/uv_env/airflow_env/bin/airflow,
 #   --tunnel-host mwm, --db-forward 63333:operations.sdss.org:5432,
 #   --repo /mnt/home/sdssv/gitcode/ApogeeReduction.jl,
-#   --python <dir of --airflow-bin>/python
+#   --python <dir of --airflow-bin>/python,
+#   --host "$(hostname -s)*" (the rendering machine)
+grep -H '^ConditionHost=' "$OUT"/*   # one per unit: ConditionHost=ccalin051*
 for u in $UNITS; do diff -u ~/.config/systemd/user/$u "$OUT/$u"; done
 systemd-analyze --user verify "$OUT"/*
 mkdir -p ~/.config/systemd/user
@@ -206,8 +233,8 @@ systemctl --user daemon-reload
 systemctl --user enable mwm-tunnel.service airflow-standalone.service
 ```
 
-`airflow-*` units differ only in comments. **The new tunnel unit takes
-effect only when it restarts** — pick a moment when no daily is in the
+`airflow-*` units differ only in comments and the `ConditionHost=` line.
+**The new tunnel unit takes effect only when it restarts** — pick a moment when no daily is in the
 almanac/tunnel stage (the forward drops for a few seconds):
 
 ```bash
@@ -230,8 +257,34 @@ That pre-start check runs before any login, so it never costs a Utah
 password attempt (it does count toward the 3 starts/h).
 
 Restarting `airflow-standalone.service` is not needed (its unit file changes
-are comments only; DAG changes are picked up by the DAG processor after
-promotion).
+are comments and `ConditionHost=`, which holds on ccalin051; DAG changes are
+picked up by the DAG processor after promotion). `ConditionHost=` is checked
+only when a unit starts, so it does not stop copies already running on
+another node: stop those on that node (section "Verify: other nodes run
+nothing").
+
+### Verify: other nodes run nothing
+
+After installing, log in to another node that gives the account a systemd
+user session (e.g. the gateway) and check that none of the units is active
+there and that a start attempt is skipped by the condition (only once the
+installed files carry `ConditionHost=`; the start then runs nothing, so it
+costs no Utah login):
+
+```bash
+hostname -s                                    # not ccalin051
+systemctl --user daemon-reload                 # pick up the shared files
+systemctl --user list-units --all 'mwm-tunnel*' 'airflow-*' 'ar-db-tunnel-watchdog*'
+                                               # none active / running
+systemctl --user start mwm-tunnel.service      # skipped: exits 0, starts nothing
+systemctl --user show mwm-tunnel.service -p ActiveState -p ConditionResult
+                                               # ActiveState=inactive, ConditionResult=no
+journalctl --user -u mwm-tunnel.service -n 5   # condition not met, unit skipped
+```
+
+A unit still active there predates the condition: stop it on that node
+(`systemctl --user stop <unit>`), it will not come back. On ccalin051 the
+same `show` gives `ConditionResult=yes`.
 
 ### Tunnel health
 
