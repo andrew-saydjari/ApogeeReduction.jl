@@ -27,8 +27,9 @@ when it recovers, a reminder every --remind-hours in between. A message that
 Slack did not accept is tried again on the next tick.
 
 It never touches the tunnel units: their start limit protects a password.
-airflow-standalone.service has Wants=mwm-tunnel.service, so a plain `start`
-would also start a stopped tunnel; --job-mode=ignore-requirements prevents it.
+airflow-standalone.service no longer has Wants=mwm-tunnel.service;
+--job-mode=ignore-requirements makes sure that a start here could not start
+the tunnel even if it did.
 
 State: a small JSON file, by default $XDG_RUNTIME_DIR/ar-airflow-watchdog.json
 (host-local; override with AR_AIRFLOW_WATCHDOG_STATE or --state). Each tick

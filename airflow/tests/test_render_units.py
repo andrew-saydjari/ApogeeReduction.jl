@@ -66,7 +66,9 @@ class RenderUnits(unittest.TestCase):
         self.assertEqual(a["Service"]["WorkingDirectory"],
                          ["/mnt/home/sdssv/airflow"])
         self.assertIn("mwm-tunnel.service", a["Unit"]["After"][0])
-        self.assertEqual(a["Unit"]["Wants"], ["mwm-tunnel.service"])
+        # ordered after the tunnel, but a restart must never start it
+        for key in ("Wants", "Requires", "BindsTo", "Upholds"):
+            self.assertNotIn(key, a["Unit"])
         # never gives up (2026-12-25: 5 failed starts after a reboot)
         self.assertEqual(a["Unit"]["StartLimitIntervalSec"], ["0"])
         self.assertNotIn("StartLimitBurst", a["Unit"])

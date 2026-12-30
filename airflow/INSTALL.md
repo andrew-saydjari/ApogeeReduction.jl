@@ -151,7 +151,7 @@ ccalin051 only; see "Why every unit has ConditionHost" below:
 |---|---|
 | `mwm-tunnel.service` | the DB forward `localhost:63333 → operations.sdss.org:5432`: one foreground `ssh -N` with `-L` on its command line, `ExitOnForwardFailure=yes`, keep-alives 30 s × 3, and **no connection sharing** (`ControlMaster=no`, `ControlPath=none`, overriding `~/.ssh/config`). Pre-start refuses to start, before any login, if the port is already taken, and names the holder. Restart cap 3 starts/h, so a changed password cannot lock the Utah account; after that it stays failed until reset by hand |
 | `ar-db-tunnel-watchdog.timer` + `.service` | every 10 min: the same `select 1`; on failure at most one restart of the tunnel unit per failure episode and per hour (never when it is failed, never `reset-failed`); Slack only on state changes |
-| `airflow-standalone.service` | `airflow standalone`; ordered `After=`/`Wants=` the tunnel; restarted 120 s after any exit, without limit |
+| `airflow-standalone.service` | `airflow standalone`; ordered `After=` the tunnel but never starts it (no `Wants=`: endless Airflow restarts would mean endless Utah logins if the password changed); restarted 120 s after any exit, without limit |
 | `ar-airflow-watchdog.timer` + `.service` | every 10 min: is `airflow-standalone.service` active and the heartbeat fresh; starts or restarts it if not; Slack on state changes, plus a reminder per 6 h while down |
 | `airflow-failure-notify.service` | `OnFailure=` Slack alert of `airflow-standalone.service`; rarely fires now that the service has no start limit |
 
@@ -316,8 +316,8 @@ unit now has no start limit, so it never stays `failed`, and
   reminder every 6 h. A message Slack did not accept is retried on the next
   tick. "Recovered" needs a heartbeat written since the last start.
 - It never touches the tunnel units, and starts Airflow with
-  `--job-mode=ignore-requirements` so that `Wants=mwm-tunnel.service` does not
-  start a stopped tunnel as a side effect.
+  `--job-mode=ignore-requirements` so that a `Wants=` on the tunnel (as in
+  units installed before 2026-12-30) cannot start it as a side effect.
 
 **To stop Airflow on purpose, stop the watchdog first**, or it starts Airflow
 again within 10 min: `systemctl --user stop ar-airflow-watchdog.timer`, and
