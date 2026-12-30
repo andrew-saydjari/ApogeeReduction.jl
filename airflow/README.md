@@ -13,9 +13,11 @@ airflow/
 │   └── apogee_heartbeat.py   10-min liveness beacon
 ├── systemd/                  user unit TEMPLATES (*.service.in, *.timer.in)
 ├── scripts/
+│   ├── airflow_watchdog.py          Airflow liveness watchdog (systemd timer)
 │   ├── check_airflow_heartbeat.sh   cross-machine watchdog (scrontab)
 │   ├── check_almanac_output.py      does an almanac file hold a night?
 │   ├── db_tunnel_watchdog.py        DB tunnel watchdog (systemd timer)
+│   ├── record_service_exit.sh       why airflow-standalone exited (ExecStopPost)
 │   ├── render_systemd_units.sh      fill the unit templates (never installs)
 │   └── airflow_env.sh.example       env template (secrets NOT committed)
 ├── tests/                    unittest suite (see "Tests" below)
@@ -260,6 +262,10 @@ rejected because PostgreSQL reads them as ms and Airflow as s.
   restart when the unit is failed/cycling or the DB rejects the login,
   verdict messages, shared cooldown, watchdog alerts only on transitions
   and bounded restarts (any python3).
+- `test_airflow_watchdog.py` — the Airflow watchdog with fake systemctl,
+  clock and Slack: healthy/starting/down decisions, start vs. restart, the
+  restart limit, retry of unaccepted Slack posts; plus the bounded output
+  capture and `record_service_exit.sh` (any python3).
 - `test_slurm_verdict.py` — the sacct verdict: lagging accounting,
   unsettled timeout, >= 30 s between sacct calls (any python3; fakes, no
   Slurm command is run).
@@ -332,8 +338,10 @@ drift dashboards; promote to HDF5/DB when N2 lands if needed.
 `/mnt/ceph/users/sdssv/work/daily/metrics/airflow_heartbeat.txt` every
 10 min. `scripts/check_airflow_heartbeat.sh` (run from rusty scrontab —
 different failure domain) alerts to Slack when the heartbeat or the daily
-metrics table goes stale. systemd user units restart `airflow standalone` on
-failure and alert when restarts are exhausted, and the
+metrics table goes stale. The systemd user unit restarts `airflow standalone`
+without limit; the `ar-airflow-watchdog` timer checks the unit and the
+heartbeat every 10 min on ccalin051 itself, starts a stopped service,
+restarts a hung one (at most once per 2 h) and alerts to Slack; the
 `ar-db-tunnel-watchdog` timer checks the DB tunnel every 10 min (bounded
 self-heal, Slack on state changes only). Installation requires AKS
 action — see INSTALL.md.

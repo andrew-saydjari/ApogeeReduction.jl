@@ -15,8 +15,9 @@ Description=Airflow standalone (APOGEE daily reduction orchestrator)
 # account gets a systemd user session (e.g. the ssh gateway) starts its own
 # copy of every enabled unit. Rendered from --host; airflow/INSTALL.md step 4.
 ConditionHost=@CONDITION_HOST@
-# Fires the Slack alert unit if this service enters a failed state
-# (i.e. Restart= gave up or the service failed permanently).
+# Nearly dead code since the start limit is gone (below): systemd triggers
+# OnFailure= only when it will not restart the unit by itself, e.g. a manual
+# stop that ends uncleanly. Outages are reported by ar-airflow-watchdog.timer.
 OnFailure=airflow-failure-notify.service
 # The DB tunnel first: almanac reaches the database through the forward that
 # mwm-tunnel.service owns. Wants=, not Requires=: a tunnel restart must not
@@ -24,9 +25,12 @@ OnFailure=airflow-failure-notify.service
 After=network-online.target mwm-tunnel.service
 Wants=mwm-tunnel.service
 # Start-rate limits belong in [Unit] (systemd ignores them in [Service]):
-# 5 tries per 30 min, then fail, which triggers OnFailure= -> Slack.
-StartLimitIntervalSec=1800
-StartLimitBurst=5
+# none, never give up. With the old limit (5 starts per 30 min) the unit went
+# `failed` for good after the 2026-12-25 00:40 reboot, when 5 starts in 6 min
+# exited with status 1, and no daily ran until a plain start on 2026-12-30
+# worked first time. (The heartbeat also stopped from the 2026-12-23 13:32
+# reboot to the next one on 2026-12-25 00:34.)
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -37,8 +41,16 @@ Type=simple
 EnvironmentFile=@AIRFLOW_ENV_FILE@
 WorkingDirectory=@AIRFLOW_HOME@
 ExecStart=@AIRFLOW_BIN@ standalone
-Restart=on-failure
-RestartSec=60
+# stdout+stderr go to a file on the host-local tmpfs: the account cannot read
+# the journal. A path that always exists, so it cannot itself stop the
+# service from starting. ExecStopPost= saves the end of it under --log-dir
+# after a failure ("-": its own failure is ignored) and starts a new file;
+# the watchdog timer cuts it to 1 MiB when it passes 20 MiB.
+StandardOutput=append:%t/airflow-standalone.out
+StandardError=inherit
+ExecStopPost=-/bin/bash @REPO@/airflow/scripts/record_service_exit.sh %t/airflow-standalone.out @LOG_DIR@
+Restart=always
+RestartSec=120
 # airflow standalone spawns scheduler+api-server+triggerer; kill the tree
 KillMode=mixed
 TimeoutStopSec=120

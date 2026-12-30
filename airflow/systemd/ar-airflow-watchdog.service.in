@@ -1,0 +1,27 @@
+# Oneshot run of the Airflow liveness watchdog, fired every 10 min by
+# ar-airflow-watchdog.timer.
+# TEMPLATE: the @-delimited placeholders are filled in by
+# airflow/scripts/render_systemd_units.sh — see airflow/INSTALL.md step 4.
+#
+# airflow-standalone.service restarts forever and so never triggers its
+# OnFailure= alert; this is what notices that Airflow is down or hung. It
+# starts a stopped/failed airflow-standalone.service, restarts a hung one
+# (stale heartbeat) at most once per 2 h, and posts to Slack
+# (AR_SLACK_ALERT_CHANNEL, default prod) on state changes plus one reminder
+# per 6 h. It never touches the tunnel units.
+# Logic and options: airflow/scripts/airflow_watchdog.py.
+
+[Unit]
+Description=APOGEE Airflow liveness watchdog (unit state + heartbeat age)
+# One node only (2026-12-14): ~/.config/systemd/user is on the home
+# filesystem shared by every node, so without this any node where the
+# account gets a systemd user session (e.g. the ssh gateway) starts its own
+# copy of every enabled unit. Rendered from --host; airflow/INSTALL.md step 4.
+ConditionHost=@CONDITION_HOST@
+
+[Service]
+Type=oneshot
+EnvironmentFile=@AIRFLOW_ENV_FILE@
+ExecStart=@PYTHON@ @REPO@/airflow/scripts/airflow_watchdog.py
+# a restart waits up to 120 s for the old processes to stop, with margin
+TimeoutStartSec=360

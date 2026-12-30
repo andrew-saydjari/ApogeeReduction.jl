@@ -13,7 +13,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "scripts", "render_systemd_units.sh")
 UNITS = ("airflow-standalone.service", "airflow-failure-notify.service",
          "mwm-tunnel.service", "ar-db-tunnel-watchdog.service",
-         "ar-db-tunnel-watchdog.timer")
+         "ar-db-tunnel-watchdog.timer", "ar-airflow-watchdog.service",
+         "ar-airflow-watchdog.timer")
 REQ = ["--sshpass", "/opt/bin/sshpass", "--pass-file", "/home/u/pass_file"]
 
 
@@ -66,7 +67,20 @@ class RenderUnits(unittest.TestCase):
                          ["/mnt/home/sdssv/airflow"])
         self.assertIn("mwm-tunnel.service", a["Unit"]["After"][0])
         self.assertEqual(a["Unit"]["Wants"], ["mwm-tunnel.service"])
-        self.assertIn("StartLimitBurst", a["Unit"])
+        # never gives up (2026-12-25: 5 failed starts after a reboot)
+        self.assertEqual(a["Unit"]["StartLimitIntervalSec"], ["0"])
+        self.assertNotIn("StartLimitBurst", a["Unit"])
+        self.assertEqual(a["Service"]["Restart"], ["always"])
+        self.assertEqual(a["Service"]["RestartSec"], ["120"])
+        # the output goes where it cannot stop the service from starting;
+        # a failing exit recorder is ignored ("-")
+        self.assertEqual(a["Service"]["StandardOutput"],
+                         ["append:%t/airflow-standalone.out"])
+        self.assertEqual(
+            a["Service"]["ExecStopPost"],
+            ["-/bin/bash /mnt/home/sdssv/gitcode/ApogeeReduction.jl/airflow/"
+             "scripts/record_service_exit.sh %t/airflow-standalone.out "
+             + os.path.expanduser("~/.local/state/apogee-airflow")])
         self.assertNotIn("StartLimitBurst", a["Service"])
         self.assertNotIn("StartLimitIntervalSec", a["Service"])
 
@@ -122,6 +136,22 @@ class RenderUnits(unittest.TestCase):
                          ["ar-db-tunnel-watchdog.service"])
         self.assertEqual(tm["Install"]["WantedBy"], ["timers.target"])
 
+        w = sections(os.path.join(self.d, "ar-airflow-watchdog.service"))
+        self.assertEqual(w["Service"]["Type"], ["oneshot"])
+        self.assertEqual(w["Service"]["EnvironmentFile"],
+                         ["/mnt/home/sdssv/airflow/airflow_env.sh"])
+        self.assertEqual(
+            w["Service"]["ExecStart"],
+            ["/mnt/home/sdssv/uv_env/airflow_env/bin/python "
+             "/mnt/home/sdssv/gitcode/ApogeeReduction.jl/airflow/scripts/"
+             "airflow_watchdog.py"])
+        self.assertNotIn("Install", w)  # started by the timer only
+        tm = sections(os.path.join(self.d, "ar-airflow-watchdog.timer"))
+        self.assertEqual(tm["Timer"]["OnBootSec"], ["10min"])
+        self.assertEqual(tm["Timer"]["OnUnitActiveSec"], ["10min"])
+        self.assertEqual(tm["Timer"]["Unit"], ["ar-airflow-watchdog.service"])
+        self.assertEqual(tm["Install"]["WantedBy"], ["timers.target"])
+
     def test_overrides(self):
         r = render(self.d, *REQ, "--airflow-home", "/srv/af",
                    "--tunnel-host", "utah", "--db-forward",
@@ -135,12 +165,14 @@ class RenderUnits(unittest.TestCase):
                       t["Service"]["ExecStart"][0])
         self.assertIn('"sport = :5433"', t["Service"]["ExecStartPre"][0])
         r = render(self.d, *REQ, "--repo", "/srv/arj", "--python",
-                   "/usr/bin/python3")
+                   "/usr/bin/python3", "--log-dir", "/srv/log")
         self.assertEqual(r.returncode, 0, r.stderr)
         w = sections(os.path.join(self.d, "ar-db-tunnel-watchdog.service"))
         self.assertEqual(w["Service"]["ExecStart"],
                          ["/usr/bin/python3 /srv/arj/airflow/scripts/"
                           "db_tunnel_watchdog.py"])
+        a = sections(os.path.join(self.d, "airflow-standalone.service"))
+        self.assertTrue(a["Service"]["ExecStopPost"][0].endswith(" /srv/log"))
 
     def test_condition_host(self):
         # ~/.config/systemd/user is on the shared home: every unit must be
@@ -175,6 +207,7 @@ class RenderUnits(unittest.TestCase):
             REQ + ["--bogus", "x"],
             REQ + ["--repo", "rel/repo"],              # not absolute
             REQ + ["--python", "/a b/python"],         # whitespace
+            REQ + ["--log-dir", "rel/log"],            # not absolute
             REQ + ["--host", ""],                      # empty
             REQ + ["--host", "*"],                     # matches every node
             REQ + ["--host", "!ccalin051*"],           # negation

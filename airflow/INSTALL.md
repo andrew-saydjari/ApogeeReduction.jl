@@ -140,7 +140,7 @@ if that file changes.
 
 ## 4. systemd user units (**AKS**; replaces `startAirflow()`/tmux)
 
-Five user units, kept in the repo as templates (`airflow/systemd/*.in`)
+Seven user unit files, kept in the repo as templates (`airflow/systemd/*.in`)
 whose paths are parameters, not `%h` (the account running the units is not
 the one whose home holds AIRFLOW_HOME — `%h` made the unit loop 7,760 times
 on a missing EnvironmentFile on 2026-11-17). Every unit carries
@@ -151,8 +151,9 @@ ccalin051 only; see "Why every unit has ConditionHost" below:
 |---|---|
 | `mwm-tunnel.service` | the DB forward `localhost:63333 → operations.sdss.org:5432`: one foreground `ssh -N` with `-L` on its command line, `ExitOnForwardFailure=yes`, keep-alives 30 s × 3, and **no connection sharing** (`ControlMaster=no`, `ControlPath=none`, overriding `~/.ssh/config`). Pre-start refuses to start, before any login, if the port is already taken, and names the holder. Restart cap 3 starts/h, so a changed password cannot lock the Utah account; after that it stays failed until reset by hand |
 | `ar-db-tunnel-watchdog.timer` + `.service` | every 10 min: the same `select 1`; on failure at most one restart of the tunnel unit per failure episode and per hour (never when it is failed, never `reset-failed`); Slack only on state changes |
-| `airflow-standalone.service` | `airflow standalone`; ordered `After=`/`Wants=` the tunnel; restart cap 5 starts/30 min, then `OnFailure=` → Slack |
-| `airflow-failure-notify.service` | the Slack outage alert |
+| `airflow-standalone.service` | `airflow standalone`; ordered `After=`/`Wants=` the tunnel; restarted 120 s after any exit, without limit |
+| `ar-airflow-watchdog.timer` + `.service` | every 10 min: is `airflow-standalone.service` active and the heartbeat fresh; starts or restarts it if not; Slack on state changes, plus a reminder per 6 h while down |
+| `airflow-failure-notify.service` | `OnFailure=` Slack alert of `airflow-standalone.service`; rarely fires now that the service has no start limit |
 
 ### Why the tunnel has no ControlMaster (2026-11-27)
 
@@ -189,7 +190,7 @@ login, is also the likely cause of the control-socket deletions that failed
 the daily's tunnel check in November/December.
 
 `render_systemd_units.sh --host GLOB` writes `ConditionHost=GLOB` into the
-`[Unit]` section of all five units (default: `$(hostname -s)*` of the
+`[Unit]` section of every unit (default: `$(hostname -s)*` of the
 machine doing the render; pass it explicitly). On a host that does not
 match, systemd skips the unit ("condition failed": not started, not failed,
 no `OnFailure=`), so the shared install is inert everywhere but ccalin051.
@@ -200,14 +201,15 @@ refuses a bare `*`, negations (`!`) and anything but letters, digits and
 ### Install / upgrade (ccalin051)
 
 On ccalin051, as the account chosen in step 7 (today: asaydjari), **after**
-this change is promoted to the production clone (the watchdog runs
-`$REPO/airflow/scripts/db_tunnel_watchdog.py` from there). Render into a
+this change is promoted to the production clone (the units run
+`db_tunnel_watchdog.py`, `airflow_watchdog.py` and `record_service_exit.sh`
+in `$REPO/airflow/scripts/` from there). Render into a
 scratch directory, compare with what is installed, then copy:
 
 ```bash
 loginctl enable-linger $USER        # keeps user services alive w/o login
 REPO=/mnt/home/sdssv/gitcode/ApogeeReduction.jl
-UNITS="mwm-tunnel.service airflow-standalone.service airflow-failure-notify.service ar-db-tunnel-watchdog.service ar-db-tunnel-watchdog.timer"
+UNITS="mwm-tunnel.service airflow-standalone.service airflow-failure-notify.service ar-db-tunnel-watchdog.service ar-db-tunnel-watchdog.timer ar-airflow-watchdog.service ar-airflow-watchdog.timer"
 OUT=$(mktemp -d)
 $REPO/airflow/scripts/render_systemd_units.sh \
     --sshpass /mnt/home/asaydjari/local/bin/sshpass \
@@ -220,6 +222,7 @@ $REPO/airflow/scripts/render_systemd_units.sh \
 #   --tunnel-host mwm, --db-forward 63333:operations.sdss.org:5432,
 #   --repo /mnt/home/sdssv/gitcode/ApogeeReduction.jl,
 #   --python <dir of --airflow-bin>/python,
+#   --log-dir $HOME/.local/state/apogee-airflow,
 #   --host "$(hostname -s)*" (the rendering machine)
 grep -H '^ConditionHost=' "$OUT"/*   # one per unit: ConditionHost=ccalin051*
 for u in $UNITS; do diff -u ~/.config/systemd/user/$u "$OUT/$u"; done
@@ -231,9 +234,10 @@ for u in $UNITS; do
 done
 systemctl --user daemon-reload
 systemctl --user enable mwm-tunnel.service airflow-standalone.service
+systemctl --user enable --now ar-airflow-watchdog.timer   # first run at once
+systemctl --user list-timers ar-airflow-watchdog.timer
 ```
 
-`airflow-*` units differ only in comments and the `ConditionHost=` line.
 **The new tunnel unit takes effect only when it restarts** — pick a moment when no daily is in the
 almanac/tunnel stage (the forward drops for a few seconds):
 
@@ -256,9 +260,9 @@ end that ssh process by its PID), then
 That pre-start check runs before any login, so it never costs a Utah
 password attempt (it does count toward the 3 starts/h).
 
-Restarting `airflow-standalone.service` is not needed (its unit file changes
-are comments and `ConditionHost=`, which holds on ccalin051; DAG changes are
-picked up by the DAG processor after promotion). `ConditionHost=` is checked
+Restarting `airflow-standalone.service` is not needed: `daemon-reload`
+applies the restart policy at once, and the output capture begins at its next
+start (DAG changes are picked up by the DAG processor after promotion). `ConditionHost=` is checked
 only when a unit starts, so it does not stop copies already running on
 another node: stop those on that node (section "Verify: other nodes run
 nothing").
@@ -274,7 +278,7 @@ costs no Utah login):
 ```bash
 hostname -s                                    # not ccalin051
 systemctl --user daemon-reload                 # pick up the shared files
-systemctl --user list-units --all 'mwm-tunnel*' 'airflow-*' 'ar-db-tunnel-watchdog*'
+systemctl --user list-units --all 'mwm-tunnel*' 'airflow-*' 'ar-*-watchdog*'
                                                # none active / running
 systemctl --user start mwm-tunnel.service      # skipped: exits 0, starts nothing
 systemctl --user show mwm-tunnel.service -p ActiveState -p ConditionResult
@@ -285,6 +289,47 @@ journalctl --user -u mwm-tunnel.service -n 5   # condition not met, unit skipped
 A unit still active there predates the condition: stop it on that node
 (`systemctl --user stop <unit>`), it will not come back. On ccalin051 the
 same `show` gives `ConditionResult=yes`.
+
+### Airflow health
+
+```bash
+$REPO/airflow/scripts/airflow_watchdog.py --probe-only  # unit + heartbeat +
+                     # watchdog state; changes nothing, no Slack; rc 0 = healthy
+systemctl --user list-timers ar-airflow-watchdog.timer
+cat $XDG_RUNTIME_DIR/ar-airflow-watchdog.json
+tail $XDG_RUNTIME_DIR/airflow-standalone.out            # output since the last start
+less ~/.local/state/apogee-airflow/service_exits.ccalin051.log  # failed exits
+```
+
+After the second reboot on 2026-12-25 every start of `airflow standalone`
+failed for 6 min, the unit used up its 5 starts, and no daily ran until 12-30. The
+unit now has no start limit, so it never stays `failed`, and
+`ar-airflow-watchdog.timer` does the alerting:
+
+- **Unit inactive or failed:** `reset-failed` + `start`. While systemd is
+  itself restarting it (`activating`), alert only.
+- **Unit active for more than 30 min but heartbeat older than 30 min** (hung
+  scheduler): `restart`, at most once per 2 h. A restart interrupts a running
+  daily. An unreadable heartbeat file (e.g. ceph not mounted) is alerted, not
+  restarted.
+- **Slack** (`AR_SLACK_ALERT_CHANNEL`, default prod): down, recovered, and a
+  reminder every 6 h. A message Slack did not accept is retried on the next
+  tick. "Recovered" needs a heartbeat written since the last start.
+- It never touches the tunnel units, and starts Airflow with
+  `--job-mode=ignore-requirements` so that `Wants=mwm-tunnel.service` does not
+  start a stopped tunnel as a side effect.
+
+**To stop Airflow on purpose, stop the watchdog first**, or it starts Airflow
+again within 10 min: `systemctl --user stop ar-airflow-watchdog.timer`, and
+`start` it afterwards. Likewise do not leave the `apogee_heartbeat` DAG paused:
+a paused heartbeat looks like a hung scheduler.
+
+The account cannot read the systemd journal, so the service writes its output
+to `$XDG_RUNTIME_DIR/airflow-standalone.out` (tmpfs; previous run in
+`.out.prev`). After a failed exit, `record_service_exit.sh` appends the exit
+status and the last 100 lines to `service_exits.<host>.log` in the render
+option `--log-dir`. The watchdog cuts the live file to 1 MiB when it passes
+20 MiB (so keep the timer enabled); the exit log is cut to 512 KiB at 1 MiB.
 
 ### Tunnel health
 
@@ -390,8 +435,8 @@ see airflow_env.sh, so no channel needs to be passed here.
    commented line is right there), or, better for a one-off, pass conf
    `{"slack_channel": "C07KQ7BJY5P"}` and leave the deployment alone.
 
-   **Outage alerts are a separate knob.** `airflow-failure-notify.service`
-   and `check_airflow_heartbeat.sh` read `AR_SLACK_ALERT_CHANNEL` and
+   **Outage alerts are a separate knob.** `airflow-failure-notify.service`,
+   the systemd watchdogs and `check_airflow_heartbeat.sh` read `AR_SLACK_ALERT_CHANNEL` and
    default to prod `C08B7FKMP16`. They used to default to *dev*, so an
    unset (or dev-demoted) `AR_SLACK_CHANNEL` sent "the APOGEE daily
    orchestrator is down" to a channel nobody watches. Demoting the DAG's

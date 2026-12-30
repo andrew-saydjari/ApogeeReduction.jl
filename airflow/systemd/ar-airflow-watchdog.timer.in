@@ -1,0 +1,25 @@
+# Fires ar-airflow-watchdog.service every 10 min (see that unit).
+# TEMPLATE: rendered by airflow/scripts/render_systemd_units.sh — see
+# airflow/INSTALL.md step 4. Enable with
+#   systemctl --user enable --now ar-airflow-watchdog.timer
+
+[Unit]
+Description=Every 10 min: APOGEE Airflow liveness watchdog
+# One node only (2026-12-14): ~/.config/systemd/user is on the home
+# filesystem shared by every node, so without this any node where the
+# account gets a systemd user session (e.g. the ssh gateway) starts its own
+# copy of every enabled unit. Rendered from --host; airflow/INSTALL.md step 4.
+ConditionHost=@CONDITION_HOST@
+
+[Timer]
+# 10 min after boot: leave the service's own start attempts alone first
+OnBootSec=10min
+OnUnitActiveSec=10min
+AccuracySec=30s
+# No effect with the two monotonic triggers above (systemd.timer(5): only
+# OnCalendar= timers catch up); there in case the schedule becomes one.
+Persistent=true
+Unit=ar-airflow-watchdog.service
+
+[Install]
+WantedBy=timers.target
