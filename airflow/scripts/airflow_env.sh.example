@@ -39,10 +39,11 @@ AR_SLACK_CHANNEL=C08B7FKMP16
 # AR_SLACK_CHANNEL=C07KQ7BJY5P
 
 # Channel for OUTAGE alerts only: the airflow-failure-notify systemd unit
-# ("airflow-standalone entered FAILED state") and the cross-machine
+# ("airflow-standalone entered FAILED state"), the systemd watchdogs
+# (airflow_watchdog.py, db_tunnel_watchdog.py) and the cross-machine
 # check_airflow_heartbeat.sh watchdog. Separate from AR_SLACK_CHANNEL so
 # demoting the DAG's routine posts to dev cannot silently demote the alert
-# that says the pipeline is down. Defaults to prod C08B7FKMP16 in both
+# that says the pipeline is down. Defaults to prod C08B7FKMP16 in all
 # consumers; uncomment only to test the alerting path itself.
 # AR_SLACK_ALERT_CHANNEL=C07KQ7BJY5P
 
@@ -62,5 +63,6 @@ AR_SLACK_CHANNEL=C08B7FKMP16
 # AR_TUNNEL_CHECK_RETRIES=2           # re-probe only; only try 1 may restart
 # AR_TUNNEL_CHECK_RETRY_DELAY=10min
 # AR_TUNNEL_WATCHDOG_STATE=           # default $XDG_RUNTIME_DIR/ar-db-tunnel-watchdog.json
+# AR_AIRFLOW_WATCHDOG_STATE=          # default $XDG_RUNTIME_DIR/ar-airflow-watchdog.json
 # AR_DB_USER=sdss
 # AR_DB_NAME=sdss5db
